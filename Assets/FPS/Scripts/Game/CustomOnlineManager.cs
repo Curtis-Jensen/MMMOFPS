@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -7,7 +8,10 @@ using UnityEngine;
 
 namespace Unity.FPS.Game
 {
-    public class CustomOnlineManager : MonoBehaviour
+    // Delegate for message reception events
+    public delegate void OnMessageReceived(string message, IPEndPoint sender);
+
+    public class CustomOnlineConnector : MonoBehaviour
     {
         [Tooltip("IP address clients use to connect to this host. Use 0.0.0.0 to listen on all interfaces.")]
         public string hostIp = "0.0.0.0";
@@ -22,6 +26,14 @@ namespace Unity.FPS.Game
         private IPEndPoint remoteEndPoint;
         private Thread receiveThread;
         private bool running;
+        
+        // Connected clients tracking (host only)
+        private Dictionary<string, IPEndPoint> m_ConnectedClients = new Dictionary<string, IPEndPoint>();
+        private object m_ClientsLock = new object();
+        
+        // Message reception events
+        public event OnMessageReceived OnMessageReceivedHost;
+        public event OnMessageReceived OnMessageReceivedClient;
 
         private void Awake()
         {
@@ -122,6 +134,20 @@ namespace Unity.FPS.Game
 
                         Debug.Log($"[HOST] From {any}: {text}");
 
+                        // Register or update client endpoint
+                        lock (m_ClientsLock)
+                        {
+                            string clientKey = any.ToString();
+                            if (!m_ConnectedClients.ContainsKey(clientKey))
+                            {
+                                m_ConnectedClients[clientKey] = any;
+                                Debug.Log($"[HOST] New client connected: {clientKey}");
+                            }
+                        }
+
+                        // Invoke message received event for handlers like ChatSender
+                        OnMessageReceivedHost?.Invoke(text, any);
+                        
                         // Always respond to keep connection alive
                         byte[] response = Encoding.UTF8.GetBytes("ACK:" + text);
                         udp.Send(response, response.Length, any);
@@ -154,6 +180,9 @@ namespace Unity.FPS.Game
                     string text = Encoding.UTF8.GetString(data);
 
                     Debug.Log($"[CLIENT] From host: {text}");
+                    
+                    // Invoke message received event for handlers like ChatSender
+                    OnMessageReceivedClient?.Invoke(text, any);
                 }
                 catch (SocketException)
                 {
@@ -205,6 +234,34 @@ namespace Unity.FPS.Game
             catch (Exception e)
             {
                 Debug.LogError($"SendFromHost error: {e}");
+            }
+        }
+
+        public void BroadcastToClients(string message)
+        {
+            if (!isHost)
+            {
+                Debug.LogWarning("Client cannot broadcast. Only host can broadcast.");
+                return;
+            }
+
+            if (udp == null) return;
+
+            byte[] data = Encoding.UTF8.GetBytes(message);
+
+            lock (m_ClientsLock)
+            {
+                foreach (var client in m_ConnectedClients.Values)
+                {
+                    try
+                    {
+                        udp.Send(data, data.Length, client);
+                    }
+                    catch (Exception e)
+                    {
+                        Debug.LogError($"Broadcast to {client} error: {e}");
+                    }
+                }
             }
         }
 
